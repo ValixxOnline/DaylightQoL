@@ -2,7 +2,11 @@
 
 Separate width and height for Daylight UI's buff bars and unit-frame auras.
 
+![Daylight QoL](Screenshots/banner.png)
+
 Daylight keeps one size and derives the other from a fixed aspect. Each row here can take over with its own width and height. Off, Daylight's own size slider stays in charge.
+
+![Settings](Screenshots/settings.png)
 
 ## Requirements
 
