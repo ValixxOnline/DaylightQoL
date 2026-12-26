@@ -1,7 +1,7 @@
 -- Separate width and height for Daylight's buff bars and unit-frame auras.
 -- Daylight keeps one size and derives the other from a fixed aspect, so the
 -- sliders here take over only while a row is on. Further tweaks are more
--- groups on this page.
+-- pages beside Buffs, the way a plugin's section lists its pages.
 
 local ADDON, ns = ...
 
@@ -56,6 +56,12 @@ local DEFAULTS = {
         debuff = { on = false, width = 36, height = 36 },
     },
     frames = {
+        -- The line between health and power. Daylight keeps it at 2 px and treats
+        -- 0 as unset, so the frame's border slider cannot clear it.
+        hidePowerBorder = false,
+        -- The frame shadow continues under a power line. On, so the look from
+        -- the first build stays until the toggle is switched off.
+        powerShadow = true,
         player = frameDefaults(16, 26),
         target = frameDefaults(16, 26),
         focus = frameDefaults(16, 22),
@@ -351,12 +357,217 @@ local function repaintAuras()
     end)
 end
 
+local function hidePowerBorder()
+    return saved("frames.hidePowerBorder") == true
+end
+
+local function powerShadow()
+    return saved("frames.powerShadow") == true
+end
+
+local function zeroBorderPx()
+    return 0
+end
+
+-- The health fill stops inside the frame's border. A borderless power line
+-- is pinned to the frame's outer edge, so it sticks out by that border.
+local function frameInset(f)
+    local style, pixel = DUI.Style, DUI.Pixel
+    if not (style and pixel and type(style.BorderPx) == "function" and type(pixel.Px) == "function") then
+        return 0
+    end
+    local px = style.BorderPx(f)
+    if type(px) ~= "number" or px <= 0 then return 0 end
+    return pixel.Px(f, px) or 0
+end
+
+local function powerShell(frame, hide)
+    if type(frame) ~= "table" then return end
+    local shell = DUI.Style and DUI.Style.GetShell and DUI.Style.GetShell(frame)
+    if type(shell) ~= "table" or type(shell.opts) ~= "table" then return end
+    if hide then
+        shell.opts.borderPx = zeroBorderPx
+        shell.opts.noBorder = true
+        return
+    end
+    if shell.opts.noBorder then shell.opts.noBorder = nil end
+end
+
+-- The power line is its own frame under the health bar, so the frame shadow
+-- stops there and the line paints over it. A second shadow on the line would
+-- stack on the one dropped down from the frame.
+local function powerDrop(frame)
+    local line = frame.line
+    if type(line) ~= "table" or type(line.IsShown) ~= "function" then return 0 end
+    local ok, shown = pcall(line.IsShown, line)
+    if not ok or shown ~= true then return 0 end
+    local foot = frame.foot
+    if type(foot) == "number" and foot > 0 then return foot end
+    return 0
+end
+
+-- 0 is unset in Daylight (it falls through to the general size), same as nil.
+local function shadowReach(shell)
+    local px = shell.opts and shell.opts.shadowPx
+    if type(px) ~= "number" or px <= 0 then
+        local general = DUI.DB and DUI.DB.General and DUI.DB.General()
+        px = general and general.shadowPx
+    end
+    if type(px) ~= "number" or px <= 0 then return 0 end
+    return px
+end
+
+-- How much further in the angled edge is at the bottom of the line than at
+-- the bottom of the frame. A flipped end leans back out, so the shift reverses.
+local function slantExtra(frame, drop, side)
+    local ends = frame.ends
+    if ends ~= side and ends ~= "both" then return 0 end
+    local height = frame.GetHeight and frame:GetHeight()
+    if type(height) ~= "number" or height <= 0 then return 0 end
+    local cut = frame.endCut or frame.cut or 0
+    if type(cut) ~= "number" or cut <= 0 then return 0 end
+    local extra = cut / height * drop
+    local under = frame.under
+    if under == side or under == "both" then extra = -extra end
+    return extra
+end
+
+local function nudgeBottom(tex, shell, drop, leftExtra, rightExtra)
+    if type(tex) ~= "table" or type(tex.GetNumPoints) ~= "function" or type(tex.GetPoint) ~= "function" then return end
+    local count = tex:GetNumPoints()
+    if type(count) ~= "number" or count <= 0 then return end
+    local points = {}
+    for i = 1, count do
+        local point, relative, relativePoint, x, y = tex:GetPoint(i)
+        if point then points[i] = { point, relative, relativePoint, x or 0, y or 0 } end
+    end
+    tex:ClearAllPoints()
+    for i = 1, count do
+        local saved = points[i]
+        if saved then
+            local point, relative, relativePoint, x, y = saved[1], saved[2], saved[3], saved[4], saved[5]
+            if relative == shell and type(relativePoint) == "string" and relativePoint:find("BOTTOM", 1, true) then
+                y = y - drop
+                if relativePoint:find("LEFT", 1, true) and not relativePoint:find("RIGHT", 1, true) then
+                    x = x + leftExtra
+                elseif relativePoint:find("RIGHT", 1, true) then
+                    x = x - rightExtra
+                end
+            end
+            tex:SetPoint(point, relative, relativePoint, x, y)
+        end
+    end
+end
+
+local function dropFrameShadow(shell, frame)
+    if not powerShadow() then return end
+    local drop = powerDrop(frame)
+    if drop <= 0 or shadowReach(shell) <= 0 then return end
+    local shadow = shell.shadow
+    if type(shadow) ~= "table" then return end
+    local left = slantExtra(frame, drop, "left")
+    local right = slantExtra(frame, drop, "right")
+    nudgeBottom(shadow.BOTTOM, shell, drop, left, right)
+    nudgeBottom(shadow.LEFT, shell, drop, left, right)
+    nudgeBottom(shadow.RIGHT, shell, drop, left, right)
+    nudgeBottom(shadow.BOTTOMLEFT, shell, drop, left, right)
+    nudgeBottom(shadow.BOTTOMRIGHT, shell, drop, left, right)
+end
+
+-- Negative is truthy, so LayoutShell treats it as a size and then hides the
+-- pieces (a size of 0 would be read as "use the general shadow").
+local function holdLineShadow(shell, hold)
+    if type(shell.opts) ~= "table" then return end
+    if hold then
+        shell.opts.shadowPx = -1
+        return
+    end
+    if shell.opts.shadowPx == -1 then shell.opts.shadowPx = nil end
+end
+
+local function hookFrames()
+    if not me or not enabled("UnitFrames") then return false end
+    local UF = moduleNS("UnitFrames")
+    local frames = UF and UF.UF
+    if type(frames) ~= "table" then return false end
+    local ok = hooked(frames, "SepPx", function(orig, f, cfg)
+        if hidePowerBorder() then
+            if type(f) == "table" then f.sepPx = 0 end
+            return 0
+        end
+        return orig(f, cfg)
+    end)
+    ok = hooked(frames, "ApplyShell", function(orig, f, cfg)
+        orig(f, cfg)
+        local hide = hidePowerBorder()
+        if type(f) ~= "table" then return end
+        powerShell(f.line, hide)
+        powerShell(f.freePower, hide)
+    end) and ok
+    local bars = UF.PowerBar
+    if type(bars) == "table" then
+        ok = hooked(bars, "LayoutLine", function(orig, f, cfg, ...)
+            orig(f, cfg, ...)
+            if not hidePowerBorder() or type(f) ~= "table" or type(f.line) ~= "table" then return end
+            local inset = frameInset(f)
+            if inset <= 0 then return end
+            local _, gap = bars.LineSize(f, cfg)
+            f.line:ClearAllPoints()
+            f.line:SetPoint("TOPLEFT", f, "BOTTOMLEFT", inset, -(gap or 0))
+            f.line:SetPoint("TOPRIGHT", f, "BOTTOMRIGHT", -inset, -(gap or 0))
+        end) and ok
+    end
+    local style = DUI.Style
+    if type(style) == "table" then
+        ok = hooked(style, "LayoutShell", function(orig, shell)
+            local lineOwner
+            if type(shell) == "table" and type(shell.GetParent) == "function" then
+                local parent = shell:GetParent()
+                local owner = type(parent) == "table" and parent.GetParent and parent:GetParent()
+                if type(owner) == "table" and owner.line == parent and type(owner.spec) == "table" then
+                    lineOwner = owner
+                    local frameShell = style.GetShell and style.GetShell(owner)
+                    holdLineShadow(shell, powerShadow() and type(frameShell) == "table" and shadowReach(frameShell) > 0)
+                end
+            end
+            orig(shell)
+            if lineOwner or type(shell) ~= "table" or type(shell.GetParent) ~= "function" then return end
+            local parent = shell:GetParent()
+            if type(parent) ~= "table" or type(parent.spec) ~= "table" or type(parent.health) ~= "table" then return end
+            pcall(dropFrameShadow, shell, parent)
+        end) and ok
+    end
+    local personal = UF.Personal
+    if type(personal) == "table" then
+        ok = hooked(personal, "Shape", function(orig, h, cfg, made)
+            if not hidePowerBorder() then return orig(h, cfg, made) end
+            local style = DUI.Style
+            local was = style and style.SEPARATOR_PX
+            if style then style.SEPARATOR_PX = 0 end
+            local packed = { pcall(orig, h, cfg, made) }
+            if style then style.SEPARATOR_PX = was end
+            if not packed[1] then return orig(h, cfg, made) end
+            return unpack(packed, 2)
+        end) and ok
+    end
+    return ok
+end
+
+local function repaintFrames()
+    local mod = DUI.GetModule and DUI:GetModule("UnitFrames")
+    local nsUF = mod and mod.ns
+    if type(nsUF) ~= "table" or type(nsUF.Refresh) ~= "function" then return end
+    nsUF.Refresh(mod)
+end
+
 local function boot()
     if not me then return end
     local bars = hookBars()
     local auras = hookAuras()
+    local frames = hookFrames()
     if bars then repaintBars() end
     if auras then repaintAuras() end
+    if frames and (hidePowerBorder() or powerShadow()) then repaintFrames() end
 end
 
 local function offOf(path)
@@ -446,6 +657,7 @@ addRows(barItems, barEntry("debuff", "Debuff bar"))
 local pluginSpec = {
     needs = { 1, 3 },
     icon = ICON,
+    title = "Valixx's QoL",
     short = "QoL",
     blurb = "Separate width and height for buffs and auras.",
 }
@@ -454,23 +666,87 @@ local moduleSpec = {
     plugin = ADDON,
     label = "QoL",
     defaults = DEFAULTS,
-    options = { pages = { {
-        id = "main",
-        label = "QoL",
-        groups = {
-            {
-                label = "Buff bars",
-                desc = "The icons beside the info panel. Icon size on the Buffs page keeps working while a row here is off.",
-                items = barItems,
+    options = { pages = {
+        {
+            id = "main",
+            label = "Overview",
+            desc = "Interface tweaks for Daylight UI. Each one has its own page.",
+            groups = {
+                {
+                    label = "Buffs",
+                    items = {
+                        {
+                            type = "button",
+                            label = "Width and height",
+                            text = "Open",
+                            desc = "Buff bars and unit-frame auras, each with its own width and height.",
+                            func = function() API.OpenOptions(ADDON .. ".buffs") end,
+                        },
+                    },
+                },
+                {
+                    label = "Frames",
+                    items = {
+                        {
+                            type = "button",
+                            label = "Power bar",
+                            text = "Open",
+                            desc = "The line between health and power, and the shadow behind a power line.",
+                            func = function() API.OpenOptions(ADDON .. ".frames") end,
+                        },
+                    },
+                },
             },
-            auraGroup("Player", "player", false, true),
-            auraGroup("Target", "target"),
-            auraGroup("Focus", "focus"),
-            auraGroup("Pet", "pet"),
-            auraGroup("Party", "party", true),
-            auraGroup("Raid", "raid", true),
         },
-    } } },
+        {
+            id = "buffs",
+            label = "Buffs",
+            desc = "Separate width and height. Off, Daylight's own size slider stays in charge.",
+            groups = {
+                {
+                    label = "Buff bars",
+                    desc = "The icons beside the info panel. Icon size on Daylight's Buffs page keeps working while a row here is off.",
+                    items = barItems,
+                },
+                auraGroup("Player", "player", false, true),
+                auraGroup("Target", "target"),
+                auraGroup("Focus", "focus"),
+                auraGroup("Pet", "pet"),
+                auraGroup("Party", "party", true),
+                auraGroup("Raid", "raid", true),
+            },
+        },
+        {
+            id = "frames",
+            label = "Frames",
+            desc = "The power bar's outline, and the frame shadow behind a power line. The frame's own border stays.",
+            groups = {
+                {
+                    label = "Power bar",
+                    items = {
+                        {
+                            type = "toggle",
+                            key = "frames.hidePowerBorder",
+                            label = "Hide power bar border",
+                            desc = "Removes the line between health and power on player, target, focus, pet, party and raid. A power line under the frame, and a power bar on its own, lose their outline too. Off, Daylight draws them as usual.",
+                            onSet = function()
+                                if hookFrames() then repaintFrames() end
+                            end,
+                        },
+                        {
+                            type = "toggle",
+                            key = "frames.powerShadow",
+                            label = "Shadow behind power bar",
+                            desc = "On: the frame's shadow continues behind a power line under the frame, on player, target, focus, pet, party and raid. Off, the shadow stops at the frame, the way Daylight draws it.",
+                            onSet = function()
+                                if hookFrames() then repaintFrames() end
+                            end,
+                        },
+                    },
+                },
+            },
+        },
+    } },
     OnEnable = function() boot() end,
 }
 

@@ -14,7 +14,7 @@ Daylight keeps one size and derives the other from a fixed aspect. Each row here
 - Optional: Daylight UI Buffs, for the buff and debuff bars
 - Optional: Daylight UI Unit Frames, for player, target, focus, pet, party, and raid auras
 
-WoW: Forever, interface `16001`.
+WoW: Forever, interface `16001`, `16002`.
 
 ## Install
 
@@ -23,7 +23,7 @@ WoW: Forever, interface `16001`.
 3. Enable **Daylight QoL** at the character select screen.
 4. `/reload`.
 
-`/dui` opens Daylight UI's options. From API 1.30, open **QoL** in that addon's own section under Plugins. On API 1.29 it sits under **Valixx's**.
+`/dui` opens Daylight UI's options. **Daylight QoL** is its own section under Plugins, and **Buffs** is a page in it. On API 1.29 those pages sit under **Valixx's**.
 
 ## Sizes
 
@@ -41,3 +41,11 @@ Turn a row on to set that icon's width and height. The sliders start from the si
 | Raid | Buffs, debuffs, and crowd control on raid frames. |
 
 Nameplate auras are not covered.
+
+## Slash
+
+`/valixx` opens the welcome window: which of these plugins are installed, their versions, settings, and links. `/valixx news` opens What's new.
+
+## Power bar border
+
+Daylight draws a line between the health and the power bar and gives that line no setting. Border thickness at 0 does not clear it. **Frames › Hide power bar border** removes the line. A power line under the frame, and a power bar moved out on its own, lose their outline too. The frame's own border stays.
